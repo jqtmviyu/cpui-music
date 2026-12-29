@@ -253,7 +253,7 @@ fn edit_file_in_library(conn: &rusqlite::Connection, track_id: i64, new_stem: &s
         .query_row("SELECT path FROM tracks WHERE id = ?1", rusqlite::params![track_id], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let old_path = PathBuf::from(&old_path_s);
-    let has_tags = !tags.entries.is_empty();
+    let has_tags = !tags.is_empty();
     if has_tags {
         crate::files::write_tags(&old_path, tags)?;
     }

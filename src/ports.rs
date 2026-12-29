@@ -272,15 +272,17 @@ impl Default for TagEntry {
     }
 }
 
-/// 标签编辑内容：左 key、右 value 的有序列表（空 value 删除，新 key 写入文件内置标签）。
+/// 标签编辑内容：左 key、右 value 的有序列表（空 value 或列入 removed_keys 均删除该键）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TagEdit {
     pub entries: Vec<TagEntry>,
+    /// 在编辑器中被整行删掉、不再出现在 `entries` 里的原始标签键（写入时从文件中移除）。
+    pub removed_keys: Vec<String>,
 }
 
 impl TagEdit {
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.removed_keys.is_empty()
     }
 }
 

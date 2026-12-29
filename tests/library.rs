@@ -359,6 +359,7 @@ fn tag_write_updates_embedded_metadata_for_mp3_flac_and_m4a() {
                     .map(|(k, v)| cpui_music::ports::TagEntry { key: k.into(), value: v.into() })
                     .chain(std::iter::once(cpui_music::ports::TagEntry { key: "CustomMood".into(), value: "chill-42".into() }))
                     .collect(),
+                removed_keys: Vec::new(),
             },
         )
         .unwrap_or_else(|e| panic!("write_tags failed for {name}: {e}"));
@@ -419,4 +420,35 @@ fn track_summaries_and_ids_respect_sort_spec_for_library_and_normal_playlists() 
     assert_eq!(asc.len(), 3, "all three tracks returned");
     assert!(asc.first().unwrap().bitrate_kbps <= desc.first().unwrap().bitrate_kbps);
     assert_eq!(playlist_track_ids_for(&conn, &lib_pl, Some(TrackSort { column: ColumnId::Bitrate, descending: true })), desc.iter().map(|t| t.id).collect::<Vec<_>>());
+}
+
+#[test]
+fn tag_edit_removed_row_deletes_key_from_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.mp3", "a.flac", "a.m4a"] {
+        let p = copy_fixture(name, dir.path());
+        // 先写入自定义标签与 Album
+        cpui_music::files::write_tags(
+            &p,
+            &cpui_music::ports::TagEdit {
+                entries: vec![
+                    cpui_music::ports::TagEntry { key: "Album".into(), value: "ToBeDeletedAlbum".into() },
+                    cpui_music::ports::TagEntry { key: "CustomMood".into(), value: "chill".into() },
+                ],
+                removed_keys: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert!(cpui_music::files::read_tag_entries(&p).iter().any(|e| e.key.eq_ignore_ascii_case("CustomMood")));
+
+        // 用户在弹窗里删除了 CustomMood 这一行，Album 保留
+        let edit = cpui_music::ports::TagEdit {
+            entries: vec![cpui_music::ports::TagEntry { key: "Album".into(), value: "Kept".into() }],
+            removed_keys: vec!["CustomMood".into()],
+        };
+        cpui_music::files::write_tags(&p, &edit).unwrap();
+        let entries = cpui_music::files::read_tag_entries(&p);
+        assert!(!entries.iter().any(|e| e.key.eq_ignore_ascii_case("CustomMood")), "removed custom key deleted from {name}: {entries:?}");
+        assert!(entries.iter().any(|e| e.key == "Album" && e.value == "Kept"), "kept key preserved in {name}");
+    }
 }

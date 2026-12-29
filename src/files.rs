@@ -109,7 +109,7 @@ fn resolve_item_key(key: &str) -> Option<ItemKey> {
 
 /// 把 `edit.entries` 写进音频文件内置标签：空字符串删除该键，未知键名按自定义文本帧/原子写入。
 pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
-    if edit.entries.is_empty() {
+    if edit.entries.is_empty() && edit.removed_keys.is_empty() {
         return Ok(());
     }
     let ft = lofty::probe::Probe::open(path)
@@ -123,7 +123,10 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
     let mut custom_edits: Vec<(String, String)> = Vec::new();
     let mut seen_custom: HashSet<String> = HashSet::new();
 
-    for entry in &edit.entries {
+    // 先放被删行的键（value 置空即删除），再放保留/编辑的行：若用户删行后又新增同名键，以新值为准
+    let removed = edit.removed_keys.iter().map(|k| crate::ports::TagEntry { key: k.clone(), value: String::new() });
+    for entry in removed.chain(edit.entries.iter().cloned()) {
+        let entry = &entry;
         let key = entry.key.trim();
         let val = entry.value.trim().to_string();
         if key.is_empty() {

@@ -123,6 +123,7 @@ struct LibState {
     next_id: i64,
     known_paths: HashMap<PathBuf, i64>,
     scanning: Option<(usize, usize)>,
+    last_tag_edit: Option<TagEdit>,
 }
 
 #[derive(Clone)]
@@ -346,6 +347,7 @@ impl LibraryPort for FakeLibrary {
     }
     fn edit_track_file(&self, track_id: i64, new_stem: &str, tags: &TagEdit) -> Result<(), String> {
         let mut s = self.s.inner.lock().unwrap();
+        s.last_tag_edit = Some(tags.clone());
         if let Some(t) = s.tracks.get_mut(&track_id) {
             if !new_stem.trim().is_empty() {
                 let ext = t.ext.clone();
@@ -2428,4 +2430,34 @@ fn right_panel_cover_stays_square_with_512_bitmap() {
     let cover = h.get(Role::Image, "封面").rect();
     assert!((cover.w - cover.h).abs() < 1.0, "cover stays square, got {cover:?}");
     assert!(cover.h < 400.0, "cover is sized by the right panel, not the 512px bitmap: {cover:?}");
+}
+
+#[test]
+fn deleting_tag_row_and_saving_passes_removed_key_to_backend() {
+    let w = world();
+    w.with_tracks();
+    let mut h = w.harness();
+    h.frame();
+    h.secondary_click(Role::Label, "Song 1");
+    h.frame();
+    h.click(Role::MenuItem, "编辑");
+    h.frame();
+
+    // 找到 Artist 那一行的删除按钮（aria 标签「删除标签-{idx}」或 tooltip）
+    let idx = (0..8)
+        .find(|i| {
+            h.find(Role::TextInput, &format!("标签键-{i}"))
+                .and_then(|n| n.node.value().map(|s| s.to_string()))
+                .is_some_and(|v| v == "Artist")
+        })
+        .expect("Artist row exists");
+    h.click(Role::Button, &format!("删除标签-{idx}"));
+    h.frame();
+    // Artist 键已不在输入框里
+    assert!(h.find(Role::TextInput, &format!("标签键-{idx}")).is_none_or(|n| n.node.value().map(|s| s.to_string()).as_deref() != Some("Artist")));
+
+    h.click(Role::Button, "保存");
+    h.frame();
+    let edit = w.lib.inner.lock().unwrap().last_tag_edit.clone().expect("edit called");
+    assert_eq!(edit.removed_keys, vec!["Artist".to_string()], "deleted row reported as removed key");
 }

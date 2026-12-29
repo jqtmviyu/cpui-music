@@ -241,6 +241,8 @@ fn record_frame_ms(ms: f64) {
 struct TrackEditDraft {
     track_id: i64,
     stem: String,
+    /// 打开弹窗时文件里真实读到的标签键（不含后来补的空行），用于判断哪些键被用户删行移除。
+    initial_keys: Vec<String>,
     entries: Vec<crate::ports::TagEntry>,
     new_key: String,
     new_value: String,
@@ -2714,6 +2716,7 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
         let Some(t) = self.library.track(track_id) else { return };
         let original_stem = PathBuf::from(&t.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| t.file_name.clone());
         let mut entries = self.library.read_tag_entries(track_id);
+        let initial_keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
         // 文件暂时没有标签时也放上常用键空行；常用键统一排在最前，方便直接编辑
         for (k, v) in [("Title", &t.title), ("Artist", &t.artist), ("Album", &t.album)] {
             if !entries.iter().any(|e| e.key.eq_ignore_ascii_case(k)) {
@@ -2735,6 +2738,7 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
         let draft = TrackEditDraft {
             track_id,
             stem: original_stem.clone(),
+            initial_keys,
             entries,
             new_key: String::new(),
             new_value: String::new(),
@@ -3031,7 +3035,13 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 } else if confirm {
                     ui.close_dialog(DIALOG_EDIT_TRACK);
                     self.dialogs.pop();
-                    let tags = TagEdit { entries: d.entries.clone() };
+                    let removed_keys: Vec<String> = d
+                        .initial_keys
+                        .iter()
+                        .filter(|k| !d.entries.iter().any(|e| e.key.trim().eq_ignore_ascii_case(k.trim())))
+                        .cloned()
+                        .collect();
+                    let tags = TagEdit { entries: d.entries.clone(), removed_keys };
                     let r = self.library.edit_track_file(d.track_id, &d.stem, &tags);
                     if self.report(r).is_some() {
                         self.cached_dirty = true;
