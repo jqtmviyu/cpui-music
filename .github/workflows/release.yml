@@ -55,7 +55,7 @@ jobs:
         run: ./packaging/build_app.sh
 
       - name: 清理临时签名钥匙串
-        if: ${{ always() && secrets.CPUI_SIGNING_P12_BASE64 != '' }}
+        if: ${{ always() && env.HAS_SIGN_CERT == 'true' }}
         run: |
           KEYCHAIN="$RUNNER_TEMP/cpui-signing.keychain-db"
           security default-keychain -s login.keychain || true
