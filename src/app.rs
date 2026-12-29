@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use cpui::{
     Align, App, Appearance, Bitmap, FileDialog, FontSpec, IconName, Keymap,
-    CursorIcon, Options, Sizing, Style, Theme, Ui, Window,
+    CursorIcon, Options, Sizing, Style, Theme, ToastPosition, Ui, Window,
 };
 
 use crate::audio::{EngineCommand, EngineSnapshot, PlaybackState, TrackRef};
@@ -1506,6 +1506,8 @@ impl<A: AudioPort + 'static, L: LibraryPort + 'static, C: CoverPort + 'static> A
             self.wakers_installed = true;
         }
         self.sync_theme(ui);
+        // 操作反馈统一在窗口顶部居中弹出（默认右下角离视线太远，且易误认成系统通知）
+        ui.set_toast_position(ToastPosition::TopCenter);
         // 独立设置窗口分支：在该窗口里画左侧导航+右侧卡片，主窗口始终正常画播放器
         if ui.window() == Window::named(WINDOW_SETTINGS_NAME) {
             self.show_settings = true;
@@ -1531,7 +1533,11 @@ impl<A: AudioPort + 'static, L: LibraryPort + 'static, C: CoverPort + 'static> A
         self.sync_language_ui(ui);
         self.apply_keyboard(ui);
         for t in std::mem::take(&mut self.pending_toasts) {
-            ui.toast(t);
+            let short_ok = t == tr(Key::SavedFile) || t == tr(Key::AddedToPlayNext);
+            let toast = ui.toast(&t);
+            if short_ok {
+                toast.duration(Duration::from_secs(3));
+            }
         }
         self.handle_file_dialogs(ui);
         self.handle_dropped_files(ui);
