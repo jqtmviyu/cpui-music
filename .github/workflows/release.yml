@@ -17,6 +17,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CPUI_SIGN_IDENTITY: Cpui Music Local Codesign
+      HAS_SIGN_CERT: ${{ secrets.CPUI_SIGNING_P12_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +34,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: 导入代码签名证书到临时钥匙串
-        if: ${{ secrets.CPUI_SIGNING_P12_BASE64 != '' }}
+        if: ${{ env.HAS_SIGN_CERT == 'true' }}
         env:
           CPUI_SIGNING_P12_BASE64: ${{ secrets.CPUI_SIGNING_P12_BASE64 }}
           CPUI_SIGNING_P12_PASSWORD: ${{ secrets.CPUI_SIGNING_P12_PASSWORD }}
