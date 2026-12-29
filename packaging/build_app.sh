@@ -38,8 +38,21 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # 更新版本号
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist" >/dev/null
 
-echo "==> ad-hoc sign"
-codesign --force --deep --sign - "$APP" >/dev/null
+# 优先用环境变量指定的签名身份；未指定时本机若有「Cpui Music Local Codesign」自签名证书则用它签名。
+# 该证书固定在钥匙串中，指定要求（DR）只绑定证书公钥而非二进制哈希，更新版本后 macOS 权限授权依然有效；
+# GitHub Actions 等没有该证书的环境自动回退 ad-hoc 签名。
+SIGN_IDENTITY="${CPUI_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ] && security find-identity -v -p codesigning | grep -q '"Cpui Music Local Codesign"'; then
+  SIGN_IDENTITY="Cpui Music Local Codesign"
+fi
+
+if [ -n "$SIGN_IDENTITY" ]; then
+  echo "==> sign with identity: $SIGN_IDENTITY"
+  codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$APP" >/dev/null
+else
+  echo "==> ad-hoc sign"
+  codesign --force --sign - "$APP" >/dev/null
+fi
 codesign --verify --deep --strict "$APP"
 
 echo "==> build DMG"
