@@ -18,12 +18,13 @@ jobs:
     env:
       CPUI_SIGN_IDENTITY: Cpui Music Local Codesign
       HAS_SIGN_CERT: ${{ secrets.CPUI_SIGNING_P12_BASE64 != '' }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            os: macos-15
+            os: macos-14
           - arch: x86_64
             os: macos-15-intel
     steps:
