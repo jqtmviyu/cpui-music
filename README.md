@@ -25,7 +25,7 @@
 - **Apple Silicon**：`Cpui Music-<版本>-arm64.dmg`
 - **Intel**：`Cpui Music-<版本>-x86_64.dmg`
 
-当前构建为 ad-hoc 签名，未做公证。首次打开需在 Finder 中右键应用选择「打开」，或执行：
+当前构建使用项目自签名证书（或 ad-hoc 回退）签名，未做苹果公证；同一证书签出的版本更新后 macOS 权限授权可延续。首次打开需在 Finder 中右键应用选择「打开」，或执行：
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/Cpui Music.app"
