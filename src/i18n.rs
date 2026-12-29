@@ -298,6 +298,16 @@ messages! {
     MenuNext => ("下一首", "Next"),
     MenuToggleMode => ("切换播放模式", "Toggle Play Mode"),
     MenuRescan => ("重新扫描音乐文件夹", "Rescan Music Folders"),
+    MenuSearch => ("搜索音乐库…", "Search Music Library…"),
+
+    // 搜索
+    SearchPlaceholder => ("搜索歌名、歌手、专辑或文件名…", "Search title, artist, album, or file name…"),
+    SearchAria => ("搜索音乐库", "Search music library"),
+    SearchResultsCount => ("搜索结果 ({n} 首)", "Search results ({n})"),
+    ClearSearch => ("清除搜索", "Clear search"),
+    SearchTagLabel => ("搜索：{q}", "Search: {q}"),
+    NoSearchMatches => ("没有匹配「{q}」的曲目", "No tracks matching “{q}”"),
+    NoSearchMatchesHint => ("试试缩短关键词，或按歌名、歌手、文件名中的片段搜索。", "Try a shorter keyword, or search part of a title, artist, or file name."),
 
     // 窗口拖动区域
     AriaPlaylistHeader => ("播放列表头部", "Playlist header"),

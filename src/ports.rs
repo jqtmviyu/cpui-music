@@ -339,6 +339,10 @@ pub trait LibraryPort {
     fn playlists(&self) -> Vec<PlaylistRow>;
     /// 某播放列表显示的曲目轻量行；`sort` 为 `None` 时按列表默认顺序（普通列表按手动顺序，其余按标题）。
     fn playlist_tracks(&self, p: &Playlist, sort: Option<TrackSort>) -> Vec<TrackSummary>;
+    fn search_tracks(&self, query: &str, sort: Option<TrackSort>) -> Vec<TrackSummary> {
+        let _ = (query, sort);
+        Vec::new()
+    }
     /// 某播放列表的曲目 id 列表（开始播放建队列快照用，只读 id 列）。
     fn playlist_track_ids(&self, p: &Playlist, sort: Option<TrackSort>) -> Vec<i64> {
         self.playlist_tracks(p, sort).into_iter().map(|t| t.id).collect()

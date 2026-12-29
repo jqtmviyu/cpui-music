@@ -172,6 +172,35 @@ impl LibraryPort for FakeLibrary {
         }
         out
     }
+    fn search_tracks(&self, query: &str, sort: Option<TrackSort>) -> Vec<cpui_music::library::TrackSummary> {
+        let terms: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        let s = self.s.inner.lock().unwrap();
+        let mut out: Vec<cpui_music::library::TrackSummary> = s
+            .tracks
+            .values()
+            .filter(|t| {
+                let name = Path::new(&t.path).file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let title = t.title.clone().unwrap_or_default().to_lowercase();
+                let artist = t.artist.clone().unwrap_or_default().to_lowercase();
+                let album = t.album.clone().unwrap_or_default().to_lowercase();
+                terms.iter().all(|w| title.contains(w) || artist.contains(w) || album.contains(w) || name.contains(w))
+            })
+            .map(to_summary)
+            .collect();
+        out.sort_by(|a, b| {
+            let ord = match sort.map(|s| s.column) {
+                Some(cpui_music::ports::ColumnId::Artist) => a.artist_text.cmp(&b.artist_text),
+                Some(cpui_music::ports::ColumnId::Duration) => a.duration_ms.cmp(&b.duration_ms),
+                _ => a.title_text.cmp(&b.title_text),
+            };
+            let ord = if sort.is_some_and(|s| s.descending) { ord.reverse() } else { ord };
+            ord.then(a.id.cmp(&b.id))
+        });
+        out
+    }
     fn playlist_track_ids(&self, p: &cpui_music::library::Playlist, sort: Option<TrackSort>) -> Vec<i64> {
         self.playlist_tracks(p, sort).into_iter().map(|t| t.id).collect()
     }
@@ -2396,7 +2425,9 @@ fn dragging_scrollbar_thumb_scrolls_list_without_moving_window_and_blank_double_
     h.release_at((thumb.0, thumb.1 + 220.0));
     h.frame();
     assert!(h.find(Role::Label, "scroll-3000").is_none(), "dragging thumb scrolled list down");
-    assert!(h.find(Role::Label, "scroll-3040").is_some() || h.find(Role::Label, "scroll-3030").is_some(), "later rows rendered after scroll");
+    // 拖动距离对应的行号取决于视口高度，只断言后面的行已渲染
+    let later_visible = (3001..3100).any(|id| h.find(Role::Label, &format!("scroll-{id}")).is_some());
+    assert!(later_visible, "later rows rendered after scroll");
 
     // 侧栏列表下方空白双击：窗口最大化，而不是点击列表行
     let blank = (60.0, 600.0);
@@ -2430,6 +2461,139 @@ fn right_panel_cover_stays_square_with_512_bitmap() {
     let cover = h.get(Role::Image, "封面").rect();
     assert!((cover.w - cover.h).abs() < 1.0, "cover stays square, got {cover:?}");
     assert!(cover.h < 400.0, "cover is sized by the right panel, not the 512px bitmap: {cover:?}");
+}
+
+#[test]
+fn search_overlay_opens_via_cmd_f_or_icon_and_clears_on_close() {
+    let w = world();
+    w.with_tracks();
+    {
+        let mut s = w.lib.inner.lock().unwrap();
+        let mut t1 = s.tracks.get(&1).unwrap().clone();
+        t1.title = Some("晴天".into());
+        s.tracks.insert(1, t1);
+        let mut t2 = s.tracks.get(&2).unwrap().clone();
+        t2.title = Some("晴天 (Live)".into());
+        t2.artist = Some("周杰伦".into());
+        s.tracks.insert(2, t2);
+        s.rev += 1;
+    }
+    let mut h = w.harness();
+    h.frame();
+    // 平时搜索框不显示、不占布局
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_none(), "search input hidden by default");
+
+    // ⌘F 打开浮层并聚焦，输入即时出结果，左栏取消高亮
+    h.shortcut(cpui::Shortcut::command('f'));
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_some(), "⌘F opens search popover");
+    h.type_text("晴天");
+    h.frame();
+    assert!(h.find(Role::Label, "晴天").is_some(), "search shows 晴天");
+    assert!(h.find(Role::Label, "Song 3").is_none(), "non-matching track hidden");
+
+    // 按 Esc 只收起输入框，保留搜索词与搜索结果；点状态条 × 才清空退出
+    h.key(cpui::Key::Escape);
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_none(), "Esc collapses popover");
+    assert!(h.find(Role::Label, "晴天").is_some() && h.find(Role::Label, "Song 3").is_none(), "Esc keeps search results");
+    h.click(Role::Button, "清除搜索");
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::Label, "Song 3").is_some(), "status bar close button clears search and restores playlist");
+
+    // 点击悬浮放大镜图标也可打开与关闭；点浮层右上 × 关闭同样清空
+    h.click(Role::Button, "搜索音乐库");
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_some(), "clicking magnifier icon opens popover");
+    h.type_text("周杰伦");
+    h.frame();
+    assert!(h.find(Role::Label, "晴天 (Live)").is_some(), "matches artist");
+    h.click(Role::Button, "清除搜索");
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_none(), "close button closes popover");
+    assert!(h.find(Role::Label, "Song 3").is_some(), "close button restores playlist");
+
+    // 关闭清空方式 3：浮层打开时点浮层未遮挡的左栏歌单关闭浮层并切歌单
+    h.shortcut(cpui::Shortcut::command('f'));
+    h.frame();
+    h.type_text("晴天");
+    h.frame();
+    assert!(h.find(Role::Label, "Song 3").is_none());
+    h.click(Role::Label, "中文");
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_none(), "clicking sidebar closes popover");
+    assert!(h.find(Role::Label, "Song 3").is_some(), "clicking sidebar restores playlist");
+
+    // 关键场景：输入「周杰伦」搜歌手后点击一首结果播放 -> 输入框收起但结果保留，可继续点第二首
+    h.shortcut(cpui::Shortcut::command('f'));
+    h.frame();
+    h.type_text("周杰伦");
+    h.frame();
+    assert!(h.find(Role::Label, "晴天 (Live)").is_some());
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_some());
+    // 单击结果行（在浮层外部）：收起输入框但保留搜索结果
+    h.click(Role::Label, "晴天 (Live)");
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_none(), "clicking result collapses input popover");
+    assert!(h.find(Role::Label, "晴天 (Live)").is_some(), "results still visible after clicking a song");
+
+    // 继续双击另一首同歌手结果播放，再点状态条关键词重新打开输入框改词
+    h.double_click(Role::Label, "晴天 (Live)");
+    h.frame();
+    assert!(h.find(Role::Label, "晴天 (Live)").is_some(), "second song still playable from kept results");
+
+    h.click(Role::Button, "搜索：周杰伦");
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_some(), "clicking search tag reopens input");
+
+    // 退出：点左栏歌单清空搜索回到原列表
+    h.click(Role::Label, "中文");
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_none());
+    assert!(h.find(Role::Label, "Song 3").is_some(), "sidebar playlist click exits search");
+}
+
+#[test]
+fn playing_search_result_uses_search_snapshot_and_keeps_playing_after_exit() {
+    let w = world();
+    w.with_tracks();
+    {
+        let mut s = w.lib.inner.lock().unwrap();
+        for (id, name) in [(1, "晴天"), (2, "晴天 (Live)")] {
+            let mut t = s.tracks.get(&id).unwrap().clone();
+            t.title = Some(name.into());
+            s.tracks.insert(id, t);
+        }
+        s.rev += 1;
+    }
+    let mut h = w.harness();
+    h.frame();
+    h.shortcut(cpui::Shortcut::command('f'));
+    h.frame();
+    h.type_text("晴天");
+    h.frame();
+    h.double_click(Role::Label, "晴天");
+    h.frame();
+    assert!(w.audio.cmds().contains(&"play:1:2:0".to_string()), "plays result 1 with queue [1,2]: {:?}", w.audio.cmds());
+
+    // Esc 收起输入框后仍停留在搜索结果；再点左栏歌单退出搜索，原列表恢复且音乐不中断
+    h.key(cpui::Key::Escape);
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::TextInput, "搜索音乐库").is_none(), "input popover collapsed");
+    assert!(h.find(Role::Label, "Song 3").is_none(), "results kept after collapsing input");
+    h.click(Role::Label, "中文");
+    h.frame();
+    h.frame();
+    assert!(h.find(Role::Label, "Song 3").is_some(), "original playlist visible after exit search");
+    assert!(!w.audio.cmds().iter().any(|c| c == "stop"), "music keeps playing after clearing search");
 }
 
 #[test]

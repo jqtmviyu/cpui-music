@@ -609,6 +609,9 @@ impl LibraryPort for RealLibrary {
     fn playlist_tracks(&self, p: &Playlist, sort: Option<TrackSort>) -> Vec<TrackSummary> {
         self.read(|c| library::track_summaries_for(c, p, now_unix_secs(), sort))
     }
+    fn search_tracks(&self, query: &str, sort: Option<TrackSort>) -> Vec<TrackSummary> {
+        self.read(|c| library::search_tracks(c, query, sort))
+    }
     fn playlist_track_ids(&self, p: &Playlist, sort: Option<TrackSort>) -> Vec<i64> {
         self.read(|c| library::playlist_track_ids_for(c, p, sort))
     }

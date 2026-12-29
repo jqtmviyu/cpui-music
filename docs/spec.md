@@ -125,6 +125,7 @@ src/
 - 根布局：`column().fill()` → 上行 `row().fill()`（三栏）→ 底部传输条（高 64）。
 - 三栏：`ui.resizable(&mut left_w)`（左 220，160–360，`min_rest(640)`）→ `ui.resizable(&mut right_w).size_second()`（右 340，260–480，`min_rest(400)`）→ 中栏 `.fill()`。
 - 左栏：标题行（`sidebar_label("播放列表")` + `Plus` + 滑杆 `Settings` 建智能列表）→ 列表（`ui.list` 或 `ui.reorderable` 风格的 `drag_source`/`drop_target` 排序）→ 底部 `Settings` 齿轮行。每行：名称 `.truncate()`、右侧曲目数；选中 `t.background.mix(t.accent, 0.12)`；普通列表行可拖拽排序；单击切换、双击从第一首播放、右键菜单（播放/重命名/删除）。
+- 搜索入口为悬浮层，不改变原有三栏表头与列表位置：左栏顶部「播放列表」标题行的 `+` 左边放一个放大镜按钮，点击它或按 `⌘F` / 原生菜单「播放 → 搜索音乐库…」在中栏表头下方居中弹出宽 440px 搜索浮层并自动聚焦。输入词 trim 后非空即对全库搜索（标题、艺术家、专辑、文件名，空格分词 AND，`missing = 0`），中栏列表实时展示结果并保留列头排序；`playlist_id` 不变，搜索时左栏歌单取消高亮。点击浮层外部（包括中栏曲目行，方便连续播放该作者多首）或按 Esc 只收起输入浮层、保留搜索词与结果；浮层收起时左栏底部显示搜索状态条（点关键词重开输入框，点 `×` 清空退出），点击左栏任意歌单同样退出搜索恢复原列表，均不中断播放或清空播放队列；搜索态下拖入文件不默认落到原普通列表。搜索结果双击或右键播放时以当前搜索结果为队列快照（`origin_playlist` 记为内置媒体库）。
 - 中栏：表头（状态 28、标题 Grow 1.6、艺术家 Grow 1.0、比特率 56 右对齐、时长 56 右对齐 tabular）高 28；`ui.list(n).row_height(32).row_key(|i| rows[i]).fill()` 自绘行；背景优先级：当前播放 `t.accent.alpha(0.10)` > 选中 `mix(0.14)` > 悬停 `t.muted`；缺失行文字 `t.muted_foreground` 且标题后加「（缺失）」；状态列当前播 `Play` 图标、缺失 `Alert`；时长当前播放显示 `-mm:ss`；单击选中、双击播放、右键菜单（播放/下一首播放/从播放列表移除；智能列表无移除）；切歌时 `scroll_to_row` 一次。
 - 右栏：`ui.scroll().fill()` 内：封面方形容器（`aspect_ratio(1.0).overflow_hidden().rounded(t.radius_lg)`，无封面居中 `MusicNote`）→ 标题 `heading` 居中 `.line_clamp(2)` → `艺术家 · 专辑` → `separator()` → 歌词区（当前行组 `t.accent`、字号 14 加粗，左侧 2px accent 竖条，`scroll_into_view`；双语行组其余行 `text_sm().muted()`；纯文本居中；无歌词「暂无歌词」）。
 - 底部传输条（高 64，上边框 `t.border`）：`Shuffle`（激活 accent）、`SkipBack`、`Play`/`Pause` 圆形 accent 大按钮、`SkipForward`、`Stop`、当前时间、进度 `slider`、总时长、`Repeat`（关闭/All/One + 角标 `1`）、音量 `VolumeHigh`/`VolumeOff` + 滑块（宽 100）。
@@ -142,7 +143,7 @@ src/
 - 失败曲目：`failed` 或 `Ended` 后计算 next 时若缺失/失败 → 跳过并 toast，最多尝试 `queue.len()` 次。
 - 播放统计：首个 `Playing` 快照记录 `play_count+1`、`last_played_at=now`；手动切走/停止时若已播 `< 50%` 且 `≥ 3s` 记 `skip_count+1`（自然结束不计）。
 - 拖入：`ui.files_hovering()` 且指针在左栏/中栏时高亮目标；`ui.dropped_files()` 过滤音频扩展名、目录递归；未在索引中的路径若位于已监听文件夹则解析入库，否则 toast 拒绝；追加到目标普通列表末尾。列表内 `drag_source` + `drop_target` 重排。
-- 快捷键（`actions!` + `Keymap::bind`）：`Space` 播放/暂停、`mod-right` 下一首、`mod-left` 上一首、`mod-,` 打开设置、`mod-n` 新建播放列表、`mod-shift-n` 新建智能播放列表、`F5` 重新扫描。输入框聚焦时框架会忽略动作（`action.rs:393` 注明「Keys are ignored while a focused widget handles them」）。菜单项 `.action(..)` + `.shortcut(..)`。
+- 快捷键（`actions!` + `Keymap::bind`）：`Space` 播放/暂停、`mod-right` 下一首、`mod-left` 上一首、`mod-,` 打开设置、`mod-n` 新建播放列表、`mod-shift-n` 新建智能播放列表、`F5` 重新扫描、`mod-f` 聚焦搜索框（原生「播放」菜单亦提供 `⌘F`）。输入框聚焦时框架会忽略动作（`action.rs:393` 注明「Keys are ignored while a focused widget handles them」）。菜单项 `.action(..)` + `.shortcut(..)`。
 
 ## 10. 关键流程
 

@@ -16,6 +16,7 @@ pub enum NativeMenuEvent {
     PrevTrack,
     TogglePlayMode,
     Rescan,
+    FocusSearch,
 }
 
 struct MenuBridge {
@@ -80,6 +81,9 @@ mod imp {
     extern "C-unwind" fn on_rescan(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) {
         emit(NativeMenuEvent::Rescan);
     }
+    extern "C-unwind" fn on_focus_search(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) {
+        emit(NativeMenuEvent::FocusSearch);
+    }
 
     unsafe fn ns_string(s: &str) -> *mut AnyObject {
         let c = CString::new(s).unwrap_or_default();
@@ -126,6 +130,7 @@ mod imp {
             add_action_method(cls, sel!(cpuiMusicPrevTrack:), on_prev_track);
             add_action_method(cls, sel!(cpuiMusicToggleMode:), on_toggle_mode);
             add_action_method(cls, sel!(cpuiMusicRescan:), on_rescan);
+            add_action_method(cls, sel!(cpuiMusicFocusSearch:), on_focus_search);
             ffi::objc_registerClassPair(cls);
 
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -166,6 +171,8 @@ mod imp {
             let _: () = msg_send![play_menu, addItem: make_separator()];
             let _: () = msg_send![play_menu, addItem: make_item(i18n::text(lang, Key::MenuToggleMode), sel!(cpuiMusicToggleMode:), "", target)];
             let _: () = msg_send![play_menu, addItem: make_item(i18n::text(lang, Key::MenuRescan), sel!(cpuiMusicRescan:), "r", target)];
+            let _: () = msg_send![play_menu, addItem: make_separator()];
+            let _: () = msg_send![play_menu, addItem: make_item(i18n::text(lang, Key::MenuSearch), sel!(cpuiMusicFocusSearch:), "f", target)];
 
             let wrapper: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
             // action 参数必须是 SEL（编码 ':'）而非对象指针（编码 '@'），debug 下 objc2 会强校验编码；顶层菜单项点击只展开子菜单
@@ -253,6 +260,8 @@ mod imp {
                         i18n::text(lang, Key::MenuToggleMode)
                     } else if action == sel!(cpuiMusicRescan:) {
                         i18n::text(lang, Key::MenuRescan)
+                    } else if action == sel!(cpuiMusicFocusSearch:) {
+                        i18n::text(lang, Key::MenuSearch)
                     } else {
                         continue;
                     };

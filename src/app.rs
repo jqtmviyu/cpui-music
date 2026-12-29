@@ -32,6 +32,7 @@ cpui::actions! {
         NewSmartPlaylist = "new-smart-playlist",
         Rescan = "rescan",
         TogglePlayMode = "toggle-play-mode",
+        FocusSearch = "focus-search",
     }
 }
 
@@ -45,6 +46,7 @@ pub fn default_keymap() -> Keymap {
         .bind("mod-n", Action::NewPlaylist)
         .bind("mod-shift-n", Action::NewSmartPlaylist)
         .bind("f5", Action::Rescan)
+        .bind("mod-f", Action::FocusSearch)
 }
 
 /// 启动选项（integrated title bar 保留原生红绿灯融入左上角，主题跟随系统外观）。
@@ -463,6 +465,16 @@ pub struct MusicApp<A: AudioPort, L: LibraryPort, C: CoverPort> {
     native_menu_installed: bool,
     /// 当前列表矩形（判断指针是否悬停/滚动发生在列表内）。
     track_list_rect: Option<cpui::Rect>,
+    /// 搜索词（trim 后）：非空即处于全库搜索态，中栏显示搜索结果；清空即回到 `playlist_id`。
+    search_query: String,
+    /// 搜索框编辑缓冲；与 search_query 比较判断是否变化以即时刷新结果。
+    search_input: String,
+    /// ⌘F / 原生菜单请求聚焦搜索框，下一帧输入框构建后执行 ui.focus 并清零。
+    focus_search_requested: bool,
+    /// 搜索浮层是否展开；关闭时同步清空搜索词，中栏立刻回到原歌单。
+    search_panel_open: bool,
+    /// 上次查询缓存所用的搜索词（trim 后），用于判断搜索态或关键词是否变化以失效缓存。
+    cached_search_key: String,
     /// 设置主视图（从 macOS 菜单 ⌘, 进入）：左侧导航 + 右侧分组内容。
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -542,6 +554,11 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
             native_menu_tx: None,
             native_menu_installed: false,
             track_list_rect: None,
+            search_query: String::new(),
+            search_input: String::new(),
+            focus_search_requested: false,
+            search_panel_open: false,
+            cached_search_key: String::new(),
             show_settings: false,
             settings_tab: SettingsTab::General,
             settings_win_open: false,
@@ -570,6 +587,7 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 NativeMenuEvent::OpenSettings => {
                     self.request_settings_open(ui);
                 }
+                NativeMenuEvent::FocusSearch => self.request_search_focus(),
                 NativeMenuEvent::TogglePlay => self.toggle_play_pause(),
                 NativeMenuEvent::NextTrack => self.next_track(),
                 NativeMenuEvent::PrevTrack => self.prev_track(),
@@ -718,8 +736,14 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
     fn refresh_cache(&mut self) {
         self.scan_progress = self.library.scanning_progress();
         let cur_gen = self.library.index_gen();
-        let playlist_changed = self.cached_playlist != self.playlist_id;
-        if !self.cached_dirty && self.cached_index_gen == cur_gen && !playlist_changed {
+        let search_key = if self.is_searching() {
+            self.search_query.trim().to_string()
+        } else {
+            String::new()
+        };
+        let search_changed = self.cached_search_key != search_key;
+        let playlist_changed = !self.is_searching() && self.cached_playlist != self.playlist_id;
+        if !self.cached_dirty && self.cached_index_gen == cur_gen && !playlist_changed && !search_changed {
             return;
         }
         self.cached_index_gen = cur_gen;
@@ -731,8 +755,12 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
             self.playlist_id = self.playlists.first().map(|p| p.playlist.id);
         }
         self.cached_playlist = self.playlist_id;
+        self.cached_search_key = search_key.clone();
         self.cached_tracks.clear();
-        if let Some(pid) = self.playlist_id {
+        if self.is_searching() {
+            let tracks = self.library.search_tracks(&search_key, self.ui_settings.sort);
+            self.cached_tracks = tracks.into_iter().enumerate().map(|(index, track)| RowView { track, index }).collect();
+        } else if let Some(pid) = self.playlist_id {
             if let Some(row) = self.playlists.iter().find(|p| p.playlist.id == pid) {
                 let tracks = self.library.playlist_tracks(&row.playlist, self.ui_settings.sort);
                 self.cached_tracks = tracks.into_iter().enumerate().map(|(index, track)| RowView { track, index }).collect();
@@ -760,6 +788,150 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------ 搜索
+
+    /// 搜索态只看有效词（trim 后非空）；清空词与退出搜索是同一件事。
+    fn is_searching(&self) -> bool {
+        !self.search_query.trim().is_empty()
+    }
+
+    /// 只收起搜索输入浮层，保留搜索词与搜索结果：点结果播放/连播多首时不退出搜索。
+    fn collapse_search_input(&mut self, ui: &mut Ui<'_>) {
+        if self.search_panel_open {
+            self.search_panel_open = false;
+            self.focus_search_requested = false;
+            ui.clear_focus();
+        }
+    }
+
+    /// 清空搜索词并关闭浮层，回到原歌单（Esc、点状态条 ×、点左栏歌单走这里）。
+    fn clear_search(&mut self, ui: &mut Ui<'_>) {
+        let had_query = self.is_searching();
+        self.search_input.clear();
+        self.search_query.clear();
+        self.search_panel_open = false;
+        self.focus_search_requested = false;
+        if had_query {
+            self.selected_row = None;
+            self.cached_dirty = true;
+        }
+        ui.clear_focus();
+    }
+
+    /// 在中栏曲目列表表头下方居中弹出搜索浮层；关闭（Esc / 点外部 / ×）即清空并收起。
+    fn search_panel_overlay(&mut self, ui: &mut Ui<'_>) {
+        if !self.search_panel_open {
+            return;
+        }
+        let t = ui.theme();
+        // 浮层放在中栏曲目列表顶部正上方居中：中栏横向范围 [221, win_w - 341]（扣掉左栏 220+1 与右栏 340+1）
+        // 纵向放在 44px 顶栏 + 44px 表头下方，不遮表头排序按钮，视线离搜索结果最近
+        let (win_w, _) = ui.window_size();
+        let panel_w = 440.0_f32.min((win_w - 560.0).max(320.0));
+        let panel_h = 54.0_f32;
+        let mid_center_x = (221.0 + (win_w - 341.0)) / 2.0;
+        let panel_x = mid_center_x - panel_w / 2.0;
+        let panel_y = 97.0_f32;
+        let panel_rect = cpui::Rect::new(panel_x, panel_y, panel_w, panel_h);
+
+        let mut clear_clicked = false;
+        ui.overlay(cpui::Place::At(panel_rect.x, panel_rect.y))
+            .w(panel_w)
+            .p(8)
+            .bg(t.surface)
+            .border(1, t.border)
+            .rounded(t.radius_lg)
+            .shadow(16, 4, t.shadow)
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(4).children(|ui| {
+                    let input = ui
+                        .text_input(&mut self.search_input)
+                        .icon(IconName::Search)
+                        .placeholder(tr(Key::SearchPlaceholder))
+                        .aria_label(tr(Key::SearchAria))
+                        .autofocus()
+                        .w_fill();
+                    let r = input.response();
+                    if self.focus_search_requested {
+                        ui.focus(&r);
+                        self.focus_search_requested = false;
+                    }
+                    if ui
+                        .button(tr(Key::ClearSearch))
+                        .icon(IconName::Close)
+                        .ghost()
+                        .small()
+                        .icon_only()
+                        .aria_label(tr(Key::ClearSearch))
+                        .tooltip(tr(Key::ClearSearch))
+                        .clicked()
+                    {
+                        clear_clicked = true;
+                    }
+                });
+            });
+
+        if clear_clicked {
+            // × 按钮：有词时彻底清空退出搜索，空词时只收起输入框
+            if self.is_searching() {
+                self.clear_search(ui);
+            } else {
+                self.collapse_search_input(ui);
+            }
+            return;
+        }
+        // 输入同步驱动全库搜索
+        if self.search_input.trim() != self.search_query.trim() {
+            self.search_query = self.search_input.trim().to_string();
+            self.selected_row = None;
+            self.cached_dirty = true;
+            self.refresh_cache();
+        }
+
+        // Esc 在输入框中：收起浮层保留搜索结果（方便继续改词或点歌）；若想在无输入框时退出搜索走 × / 左栏歌单
+        if self.dialogs.is_empty() && !self.show_settings {
+            if ui.key_pressed(cpui::Key::Escape) {
+                self.collapse_search_input(ui);
+                return;
+            }
+        }
+        // 点击面板外部：
+        // - 点中栏列表区域（曲目行/表头）：只收起输入框保留搜索结果，方便连点、连播多首；
+        // - 点左栏（歌单或空白）：收起输入框（若点在歌单上，左栏点击逻辑会自行清空搜索切过去）；
+        // - 点右栏封面/歌词或底部播放条：只收起输入框保留搜索。
+        let inp = ui.input();
+        if inp.pressed || inp.secondary {
+            if let Some((px, py)) = ui.pointer() {
+                let in_top_bar = px < 220.0 && py >= 0.0 && py <= 45.0;
+                if !panel_rect.contains(px, py) && !in_top_bar {
+                    self.collapse_search_input(ui);
+                }
+            }
+        }
+    }
+
+    fn request_search_focus(&mut self) {
+        // 设置小窗打开时主窗口可能被遮住，先关掉设置让焦点落在搜索框上
+        self.show_settings = false;
+        self.search_panel_open = true;
+        self.focus_search_requested = true;
+    }
+
+    /// 搜索结果双击 / 右键播放：以当前搜索结果顺序与排序快照为队列播放。
+    /// `origin_playlist` 记为内置媒体库，保证「双击底栏回到正在播放」能找到来源。
+    fn play_search_results(&mut self, start_index: usize) {
+        let queue: Vec<i64> = self.cached_tracks.iter().map(|r| r.track.id).collect();
+        if queue.is_empty() || start_index >= queue.len() {
+            return;
+        }
+        let mut rng = rand::rng();
+        let Some(session) = PlaySession::new(queue, start_index, self.shuffle, self.repeat, &mut rng) else { return };
+        self.session = Some(session);
+        self.origin_playlist = Some(library::BUILTIN_LIBRARY_PLAYLIST_ID);
+        self.mark_session_dirty();
+        self.start_current(0, true);
     }
 
     /// 开始播放一个播放列表（普通或智能）：取其曲目顺序为队列快照。
@@ -1370,6 +1542,7 @@ impl<A: AudioPort + 'static, L: LibraryPort + 'static, C: CoverPort + 'static> A
             });
             self.transport_bar(ui);
         });
+        self.search_panel_overlay(ui);
         self.dialogs_ui(ui);
         if self.state == PlaybackState::Playing {
             ui.request_repaint_after(Duration::from_secs(1));
@@ -1536,6 +1709,10 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
         if ui.action(Action::NewSmartPlaylist) {
             self.open_new_playlist(PlaylistKind::Smart);
         }
+        // shortcut_pressed 比 action 可靠：macOS 下系统菜单 ⌘F 会先截走按键，这里同时兜住直接按键路径
+        if ui.action(Action::FocusSearch) || ui.shortcut_pressed(cpui::Shortcut::command('f')) {
+            self.request_search_focus();
+        }
     }
 
     fn handle_file_dialogs(&mut self, ui: &mut Ui<'_>) {
@@ -1561,6 +1738,9 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
             }
         }
         self.file_drop_target = hovered_pid.or_else(|| {
+            if self.is_searching() {
+                return None;
+            }
             self.playlist_id.filter(|pid| self.playlist_row(*pid).is_some_and(|r| r.playlist.kind == PlaylistKind::Normal))
         });
 
@@ -1675,13 +1855,32 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
             let pl_pad = if insets.left > 40.0 { insets.left + 6.0 } else { 14.0 };
             ui.row().w_fill().h(44).items_center().justify_between().pl(pl_pad).pr(10).pt(6).drag_window().children(|ui| {
                 ui.text(tr(Key::Playlists)).text_sm().muted();
-                if ui.button(tr(Key::NewPlaylist)).icon(IconName::Plus).ghost().small().icon_only().tooltip(tr(Key::NewPlaylist)).clicked() {
-                    self.open_new_playlist(PlaylistKind::Normal);
-                }
+                ui.row().items_center().gap(2).children(|ui| {
+                    let active_search = self.is_searching() || self.search_panel_open;
+                    let search_btn = ui
+                        .button(tr(Key::SearchAria))
+                        .icon(IconName::Search)
+                        .ghost()
+                        .small()
+                        .icon_only()
+                        .aria_label(tr(Key::SearchAria))
+                        .tooltip(tr(Key::SearchAria));
+                    let search_btn = if active_search { search_btn.outline() } else { search_btn };
+                    if search_btn.clicked() {
+                        if self.search_panel_open {
+                            self.collapse_search_input(ui);
+                        } else {
+                            self.request_search_focus();
+                        }
+                    }
+                    if ui.button(tr(Key::NewPlaylist)).icon(IconName::Plus).ghost().small().icon_only().tooltip(tr(Key::NewPlaylist)).clicked() {
+                        self.open_new_playlist(PlaylistKind::Normal);
+                    }
+                });
             });
             ui.container(Style::column().w_fill().h(1).bg(t.border)).children(|_| {});
 
-            let current = self.playlist_id;
+            let current = if self.is_searching() { None } else { self.playlist_id };
             let mut cross_track_drop: Option<(i64, i64)> = None;
             let mut cross_track_hover: Option<i64> = None;
             let mut rects: Vec<(i64, cpui::Rect)> = Vec::new();
@@ -1800,7 +1999,12 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
             }
             if let Some((pid, act)) = menu_action {
                 match act {
-                    SidebarMenuAction::Play => self.play_playlist(pid, 0),
+                    SidebarMenuAction::Play => {
+                        self.search_input.clear();
+                        self.search_query.clear();
+                        self.search_panel_open = false;
+                        self.play_playlist(pid, 0);
+                    }
                     SidebarMenuAction::Rename => {
                         let kind = self.playlists.iter().find(|p| p.playlist.id == pid).map(|p| p.playlist.kind).unwrap_or(PlaylistKind::Normal);
                         let name = self.playlist_name(pid).unwrap_or_default();
@@ -1814,9 +2018,16 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 }
             }
             if let Some(pid) = dbl_id {
+                self.search_input.clear();
+                self.search_query.clear();
+                self.search_panel_open = false;
                 self.play_playlist(pid, 0);
                 self.cached_dirty = true;
             } else if let Some(pid) = clicked_id {
+                // 点左栏歌单优先级高于搜索：即便点的就是原歌单，也要退出搜索回到它
+                self.search_input.clear();
+                self.search_query.clear();
+                self.search_panel_open = false;
                 self.playlist_id = Some(pid);
                 self.selected_row = None;
                 self.cached_dirty = true;
@@ -1827,6 +2038,35 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 ui.row().w_fill().items_center().px(10).py(6).gap(8).children(|ui| {
                     ui.text(tr_fmt(Key::ScanningShort, &[("done", &done.to_string()), ("total", &total.to_string())])).text_sm().muted().w_fill();
                 });
+            }
+
+            // 搜索状态条放左栏底部（不插在歌单列表上方推动行位置）：收起输入框后保留显示，点它重新改词，点 × 清空退出搜索
+            if self.is_searching() && !self.search_panel_open {
+                let label = tr_fmt(Key::SearchTagLabel, &[("q", &self.search_query)]);
+                let mut reopen = false;
+                let mut clear_tag = false;
+                ui.row().w_fill().h(34).items_center().px(8).gap(2).bg(t.accent.alpha(0.08)).children(|ui| {
+                    if ui.button(label.clone()).icon(IconName::Search).ghost().small().w_fill().tooltip(label).clicked() {
+                        reopen = true;
+                    }
+                    if ui
+                        .button(tr(Key::ClearSearch))
+                        .icon(IconName::Close)
+                        .ghost()
+                        .small()
+                        .icon_only()
+                        .aria_label(tr(Key::ClearSearch))
+                        .tooltip(tr(Key::ClearSearch))
+                        .clicked()
+                    {
+                        clear_tag = true;
+                    }
+                });
+                if reopen {
+                    self.request_search_focus();
+                } else if clear_tag {
+                    self.clear_search(ui);
+                }
             }
         });
     }
@@ -1946,12 +2186,13 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
         let artist_col_visible = visible_cols.iter().any(|c| c.id == ColumnId::Artist);
 
         ui.column().fill().min_w(0).bg(t.background).children(|ui| {
-            let Some(prow) = self.playlists.iter().find(|p| self.playlist_id == Some(p.playlist.id)).cloned() else {
+            let is_search = self.is_searching();
+            if !is_search && self.playlists.iter().all(|p| self.playlist_id != Some(p.playlist.id)) {
                 ui.empty(tr(Key::NoPlaylists)).description(tr(Key::NoPlaylistsHint));
                 return;
-            };
-            let pid = prow.playlist.id;
-            let is_normal = prow.playlist.kind == PlaylistKind::Normal;
+            }
+            let pid = self.playlist_id.unwrap_or(library::BUILTIN_LIBRARY_PLAYLIST_ID);
+            let is_normal = !is_search && self.playlists.iter().any(|p| self.playlist_id == Some(p.playlist.id) && p.playlist.kind == PlaylistKind::Normal);
 
             // 表头底色与列表背景完全一致，去掉四周粗边框和灰色底块，只留一条极细底线与中栏无缝融合
             ui.row().w_fill().h(44).items_center().px(8).bg(t.background).children(|ui| {
@@ -1978,33 +2219,41 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 }
             }
 
-            if self.file_drop_target == Some(pid) && ui.files_hovering() {
-                let _ = ui
-                    .container(Style::row().w_fill().px(10).py(6).bg(t.accent.alpha(0.12)).rounded(t.radius).border(1, t.accent).items_center())
-                    .children_with_response(|ui| {
-                        ui.text(tr_fmt(Key::DropToAdd, &[("name", &prow.playlist.name)])).text_sm().text_color(t.accent);
-                    });
+            if !is_search && self.file_drop_target == Some(pid) && ui.files_hovering() {
+                if let Some(prow) = self.playlists.iter().find(|p| p.playlist.id == pid) {
+                    let name = prow.playlist.name.clone();
+                    let _ = ui
+                        .container(Style::row().w_fill().px(10).py(6).bg(t.accent.alpha(0.12)).rounded(t.radius).border(1, t.accent).items_center())
+                        .children_with_response(move |ui| {
+                            ui.text(tr_fmt(Key::DropToAdd, &[("name", &name)])).text_sm().text_color(t.accent);
+                        });
+                }
             }
 
             if self.cached_tracks.is_empty() {
-                if prow.playlist.kind == PlaylistKind::Smart {
-                    let mut edit = false;
-                    ui.empty(tr(Key::NoSmartMatches)).children(|ui| {
-                        if ui.button(tr(Key::EditRule)).outline().clicked() {
-                            edit = true;
+                if is_search {
+                    let q = self.search_query.clone();
+                    ui.empty(tr_fmt(Key::NoSearchMatches, &[("q", &q)])).description(tr(Key::NoSearchMatchesHint));
+                } else if let Some(prow) = self.playlists.iter().find(|p| p.playlist.id == pid).cloned() {
+                    if prow.playlist.kind == PlaylistKind::Smart {
+                        let mut edit = false;
+                        ui.empty(tr(Key::NoSmartMatches)).children(|ui| {
+                            if ui.button(tr(Key::EditRule)).outline().clicked() {
+                                edit = true;
+                            }
+                        });
+                        if edit {
+                            self.open_new_smart(Some(prow.playlist.id));
                         }
-                    });
-                    if edit {
-                        self.open_new_smart(Some(prow.playlist.id));
-                    }
-                } else if prow.playlist.kind == PlaylistKind::Library {
-                    if self.scan_progress.is_some() {
-                        ui.empty(tr(Key::ScanningFolders)).description(tr(Key::ScanningFoldersDesc));
+                    } else if prow.playlist.kind == PlaylistKind::Library {
+                        if self.scan_progress.is_some() {
+                            ui.empty(tr(Key::ScanningFolders)).description(tr(Key::ScanningFoldersDesc));
+                        } else {
+                            ui.empty(tr(Key::EmptyLibrary)).description(tr(Key::EmptyLibraryDesc));
+                        }
                     } else {
-                        ui.empty(tr(Key::EmptyLibrary)).description(tr(Key::EmptyLibraryDesc));
+                        ui.empty(tr(Key::EmptyPlaylist)).description(tr(Key::EmptyPlaylistDesc));
                     }
-                } else {
-                    ui.empty(tr(Key::EmptyPlaylist)).description(tr(Key::EmptyPlaylistDesc));
                 }
                 return;
             }
@@ -2191,7 +2440,11 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 match act {
                     MenuAction::Play(i) => {
                         self.selected_row = Some(i);
-                        self.play_playlist(pid, i);
+                        if is_search {
+                            self.play_search_results(i);
+                        } else {
+                            self.play_playlist(pid, i);
+                        }
                     }
                     MenuAction::PlayNext(i) => {
                         self.selected_row = Some(i);
@@ -2235,6 +2488,8 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
                 // 当前曲目的状态图标就是播放/暂停切换按钮
                 if self.current == Some(tid) {
                     self.toggle_play_pause();
+                } else if is_search {
+                    self.play_search_results(i);
                 } else {
                     self.play_playlist(pid, i);
                 }
@@ -2244,7 +2499,11 @@ impl<A: AudioPort, L: LibraryPort, C: CoverPort> MusicApp<A, L, C> {
             }
             if let Some(i) = double {
                 self.selected_row = Some(i);
-                self.play_playlist(pid, i);
+                if is_search {
+                    self.play_search_results(i);
+                } else {
+                    self.play_playlist(pid, i);
+                }
             }
         });
     }

@@ -901,6 +901,39 @@ pub fn playlist_track_ids_for(conn: &Connection, p: &Playlist, sort: Option<crat
     }
 }
 
+/// 全库搜索（用于查重与临时点歌）：按空格分词做 AND，每个词在标题、艺术家、专辑、文件名中任一命中即可。
+/// 默认按标题排；传入 `sort` 时按指定列排序。普通歌单 `ui_settings.sort` 可能是用户手动顺序（None），搜索统一退回标题序。
+pub fn search_tracks(conn: &Connection, query: &str, sort: Option<crate::ports::TrackSort>) -> Vec<TrackSummary> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|w| format!("%{}%", escape_like(w)))
+        .collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut clauses = Vec::new();
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    for pattern in &terms {
+        let idx = params.len() + 1;
+        clauses.push(format!(
+            "(t.title LIKE ?{idx} ESCAPE '\\' OR t.artist LIKE ?{idx} ESCAPE '\\' OR t.album LIKE ?{idx} ESCAPE '\\' OR t.file_name LIKE ?{idx} ESCAPE '\\')"
+        ));
+        params.push(Box::new(pattern.clone()));
+    }
+    let where_sql = format!("t.missing = 0 AND ({})", clauses.join(" AND "));
+    let order_sql = if let Some(s) = sort.filter(|s| s.column.sortable()) {
+        let dir = if s.descending { "DESC" } else { "ASC" };
+        format!(" ORDER BY {} COLLATE NOCASE {dir}, t.id ASC", s.column.sort_sql_column())
+    } else {
+        " ORDER BY COALESCE(NULLIF(t.title, ''), t.file_name) COLLATE NOCASE, t.id ASC".to_string()
+    };
+    let sql = format!("SELECT {SUMMARY_COLS_T} FROM tracks t WHERE {where_sql}{order_sql}");
+    let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+    conn.prepare(&sql)
+        .and_then(|mut st| st.query_map(refs.as_slice(), row_to_summary)?.collect::<Result<Vec<_>, _>>())
+        .unwrap_or_default()
+}
+
 /// 重命名文件后原地更新原曲目行（保留 `id`、`playlist_items`、`play_count`、`added_at`），随后重解析新路径。
 pub fn relocate_track(conn: &Connection, track_id: i64, new_path: &Path) -> rusqlite::Result<()> {
     let new_s = new_path.to_string_lossy().to_string();

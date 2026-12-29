@@ -423,6 +423,51 @@ fn track_summaries_and_ids_respect_sort_spec_for_library_and_normal_playlists() 
 }
 
 #[test]
+fn search_tracks_matches_multiword_across_fields_and_escapes_wildcards() {
+    use cpui_music::ports::{ColumnId, TrackSort};
+    let (dir, conn) = setup_lib();
+    let music = dir.path().join("music");
+    fs::create_dir_all(&music).unwrap();
+    let fid = add_folder(&conn, &music).unwrap();
+    for (file, title, artist, album) in [
+        ("周杰伦 - 晴天.flac", Some("晴天"), Some("周杰伦"), Some("叶惠美")),
+        ("未标歌手_100%live.mp3", None, None, None),
+        ("另一个晴天翻唱.mp3", Some("晴天"), Some("某人"), Some("翻唱集")),
+    ] {
+        conn.execute(
+            "INSERT INTO tracks(folder_id, path, dir, file_name, ext, size, mtime_ns, title, artist, album, duration_ms, missing, added_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'mp3', 1, 1, ?5, ?6, ?7, 200000, 0, 1, 1)",
+            rusqlite::params![fid, music.join(file).to_string_lossy().to_string(), music.to_string_lossy().to_string(), file, title, artist, album],
+        )
+        .unwrap();
+    }
+    // 文件已缺失的行不参与搜索：查重不应把已删文件当成「本地已有」
+    conn.execute(
+        "INSERT INTO tracks(folder_id, path, dir, file_name, ext, size, mtime_ns, title, artist, duration_ms, missing, added_at, updated_at)
+         VALUES (?1, '/m/gone.flac', '/m', 'gone.flac', 'flac', 1, 1, '晴天', '周杰伦', 200000, 1, 1, 1)",
+        [fid],
+    )
+    .unwrap();
+
+    assert_eq!(search_tracks(&conn, "晴天", None).len(), 2, "missing rows excluded");
+    assert_eq!(search_tracks(&conn, "周杰伦", None).len(), 1);
+    // 文件名兜底：无标签时按文件名命中
+    let r = search_tracks(&conn, "未标歌手", None);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].title_text.as_ref(), "未标歌手_100%live.mp3");
+    // 分词 AND：跨字段组合「叶惠美 晴天」命中，「叶惠美 稻香」不命中
+    assert_eq!(search_tracks(&conn, "叶惠美 晴天", None).len(), 1);
+    assert!(search_tracks(&conn, "叶惠美 稻香", None).is_empty());
+    // LIKE 通配符转义：% 与 _ 按字面匹配，不当作通配符
+    assert_eq!(search_tracks(&conn, "100%", None).len(), 1);
+    assert_eq!(search_tracks(&conn, "手_100", None).len(), 1);
+    assert!(search_tracks(&conn, "手%100", None).is_empty(), "_ must not match arbitrary char after escaping");
+    assert!(search_tracks(&conn, "   ", None).is_empty());
+    let asc = search_tracks(&conn, "晴天", Some(TrackSort { column: ColumnId::Title, descending: true }));
+    assert_eq!(asc.len(), 2);
+}
+
+#[test]
 fn tag_edit_removed_row_deletes_key_from_file() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["a.mp3", "a.flac", "a.m4a"] {
